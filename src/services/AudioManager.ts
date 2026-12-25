@@ -3,12 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EXCLAMATION_WORDS, EPIC_EXCLAMATION_WORDS } from '../game';
+
 enum HapticType {
   SELECTION = 'selection',
   HEAVY = 'heavy',
 }
 
 class AudioManager {
+  private muted = false;
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.masterGain) this.masterGain.gain.value = muted ? 0 : 0.4;
+    if (muted) this.stopVoice();
+  }
+
+  private effects: GainNode | null = null;
+  private speaker: AudioBufferSourceNode | null = null;
+  private voices = new Map<string, Promise<AudioBuffer | null>>();
+  private request = 0;
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -23,39 +37,42 @@ class AudioManager {
     // Context is initialized on first user interaction
   }
 
-  private init() {
-    if (this.ctx) return;
+  private init(): boolean {
+    if (this.ctx) return true;
 
     const AudioContextClass = (window.AudioContext || (window as any).webkitAudioContext);
-    this.ctx = new AudioContextClass();
+    // Some embedded browsers disable Web Audio. A silent board still needs to work.
+    if (!AudioContextClass) return false;
+    try {
+      this.ctx = new AudioContextClass();
+    } catch {
+      return false;
+    }
     this.compressor = this.ctx.createDynamicsCompressor();
     this.masterGain = this.ctx.createGain();
 
     this.masterGain.connect(this.ctx.destination);
-    this.compressor.connect(this.masterGain);
+    this.effects = this.ctx.createGain();
+    this.compressor.connect(this.effects);
+    this.effects.connect(this.masterGain);
 
-    this.masterGain.gain.value = 0.4;
+    this.masterGain.gain.value = this.muted ? 0 : 0.4;
 
-    // Android Chrome suspends AudioContext when the page is backgrounded
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.ctx?.state === 'suspended') {
-        this.ctx.resume();
+      if (document.visibilityState === 'visible' && this.ctx?.state !== 'running') {
+        void this.resume();
       }
     });
+    return true;
   }
 
   private async loadBuffers() {
     if (!this.ctx) return;
 
     const sfx = ['pop', 'connect', 'power_up', 'epic_pop', 'legendary_pop', 'refill', 'clapping'];
-    const voices = [
-      'amazing_spider_kid', 'wow_you_are_good', 'pirates_booty', 'lightning_boy',
-      'crazy_cool', 'epic_tacos', 'super_stinky', 'spicy_bananas',
-      'turbo_pants', 'cosmic_waffles', 'captain_noodles',
-      'rocket_monkey', 'laser_toes', 'taco_thunder', 'flying_underpants',
-      'pickle_explosion', 'sneaky_pancakes', 'monster_muffins',
-      'amazing', 'incredible', 'legendary', 'epic', 'outstanding', 'phenomenal', 'i_see_you',
-    ];
+    for (const word of [...EXCLAMATION_WORDS, ...EPIC_EXCLAMATION_WORDS]) {
+      this.loadVoice(word);
+    }
 
     await Promise.allSettled([
       ...sfx.map(async (name) => {
@@ -72,20 +89,13 @@ class AudioManager {
           this.buffers.set(name, await this.ctx!.decodeAudioData(await res.arrayBuffer()));
         } catch { /* fall back to procedural */ }
       }),
-      ...voices.map(async (word) => {
-        try {
-          const res = await fetch(`/sounds/voice/${word}.mp3`);
-          if (!res.ok) return;
-          this.buffers.set(`voice_${word}`, await this.ctx!.decodeAudioData(await res.arrayBuffer()));
-        } catch { /* fall back to speech synthesis */ }
-      }),
     ]);
   }
 
   public async resume() {
-    this.init();
-    if (this.ctx?.state === 'suspended') {
-      await this.ctx.resume();
+    if (!this.init()) return;
+    if (this.ctx && this.ctx.state !== 'running') {
+      await this.ctx.resume().catch(() => {});
     }
     if (!this.loadPromise) {
       this.loadPromise = this.loadBuffers();
@@ -121,7 +131,7 @@ class AudioManager {
    * Plays a "Connect" chime
    */
   public playConnect(index: number) {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('connect', 0.7)) {
       this.triggerHaptic(HapticType.SELECTION);
       return;
@@ -135,7 +145,7 @@ class AudioManager {
    * Plays a "Pop" sound
    */
   public playPop(index: number) {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('pop', 0.8)) {
       if (index === 0) this.triggerHaptic(HapticType.HEAVY);
       return;
@@ -166,7 +176,7 @@ class AudioManager {
    * Plays a "Power Up" chime for long chains (during drag)
    */
   public playPowerUp() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('power_up', 0.9)) return;
     const now = this.ctx!.currentTime;
     const freqs = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
@@ -193,7 +203,7 @@ class AudioManager {
    * Plays an "Epic Pop" sound for 5–7 bubble chains
    */
   public playEpicPop() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('epic_pop', 1.0)) return;
     const now = this.ctx!.currentTime;
     const freqs = [523.25, 587.33, 659.25, 783.99, 1046.50];
@@ -216,55 +226,66 @@ class AudioManager {
     });
   }
 
-  /**
-   * Plays a pre-generated neural voice clip for the exclamation word,
-   * with bass boost and slight pitch-down for a dramatic effect.
-   * Falls back to speech synthesis if the clip isn't loaded yet.
-   */
-  public speakExclamation(word: string) {
-    const fileKey = word.toLowerCase().replace(/!/g, '').trim().replace(/\s+/g, '_');
-    const spokenText = word.replace(/!/g, '').trim(); // keep spaces for TTS
-    const buf = this.buffers.get(`voice_${fileKey}`);
+  private loadVoice(word: string) {
+    const key = word.toLowerCase().replace(/!/g, '').trim().replace(/\s+/g, '_');
+    const cached = this.voices.get(key);
+    if (cached) return cached;
+    const clip = fetch(`/sounds/announcer/${key}.mp3`)
+      .then(response => {
+        if (!response.ok) throw new Error('Voice unavailable');
+        return response.arrayBuffer();
+      })
+      .then(data => this.ctx!.decodeAudioData(data))
+      .catch(() => {
+        // Retry on the next match if the initial preload was interrupted.
+        this.voices.delete(key);
+        return null;
+      });
+    this.voices.set(key, clip);
+    return clip;
+  }
 
-    if (buf && this.ctx) {
-      const src = this.ctx.createBufferSource();
-      const gain = this.ctx.createGain();
-
-      src.buffer = buf;
-      src.playbackRate.value = 1.0;
-      gain.gain.value = 2.5;
-
-      src.connect(gain);
-      gain.connect(this.masterGain!);
-      src.start();
-      return;
+  public stopVoice() {
+    this.request++;
+    this.speaker?.stop();
+    this.speaker = null;
+    if (this.effects && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.effects.gain.cancelScheduledValues(now);
+      this.effects.gain.setTargetAtTime(1, now, 0.08);
     }
+  }
 
-    // Fallback: speech synthesis (robotic but functional)
-    if (!window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(spokenText);
-    utter.pitch = 0.4;
-    utter.rate = 0.6;
-    utter.volume = 1.0;
-    const applyVoice = () => {
-      const voices = window.speechSynthesis.getVoices();
-      const male = voices.find(v => /male|david|alex|mark|james|daniel/i.test(v.name))
-        || voices.find(v => v.lang.startsWith('en')) || voices[0];
-      if (male) utter.voice = male;
-    };
-    applyVoice();
-    if (window.speechSynthesis.getVoices().length === 0) {
-      window.speechSynthesis.addEventListener('voiceschanged', applyVoice, { once: true });
-    }
-    window.speechSynthesis.speak(utter);
+  public async speakExclamation(word: string) {
+    if (this.muted) return;
+    if (!this.init()) return;
+    const request = ++this.request;
+    const clip = await this.loadVoice(word);
+    if (request !== this.request || this.muted || !clip || !this.ctx) return;
+    this.speaker?.stop();
+    const src = this.ctx.createBufferSource();
+    src.buffer = clip;
+    const voice = this.ctx.createGain();
+    voice.gain.value = 1.55;
+    src.connect(voice);
+    voice.connect(this.masterGain!);
+
+    // Leave the first pop audible, then ease the effects down under the call.
+    const now = this.ctx.currentTime;
+    const gain = this.effects!.gain;
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(0.26, now, 0.045);
+    gain.setTargetAtTime(1, now + clip.duration, 0.1);
+    this.speaker = src;
+    src.onended = () => { if (this.speaker === src) this.speaker = null; };
+    src.start(now + 0.09);
   }
 
   /**
    * Plays a "Legendary Pop" fanfare for 7+ bubble chains
    */
   public playLegendaryPop() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('legendary_pop', 1.0)) return;
     const now = this.ctx!.currentTime;
 
@@ -315,7 +336,7 @@ class AudioManager {
    * Plays the secret fart sound for the long-press Easter egg
    */
   public playFart() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     const key = this.buffers.has('fart1') || this.buffers.has('fart2')
       ? (Math.random() < 0.5 ? 'fart1' : 'fart2')
       : 'fart_missing';
@@ -372,7 +393,7 @@ class AudioManager {
    * Plays crowd clapping for 7+ chains
    */
   public playClapping() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('clapping', 1.0)) return;
 
     // Procedural fallback: 7 sharp noise bursts
@@ -398,7 +419,7 @@ class AudioManager {
    * Plays a "Refill" slide
    */
   public playRefill() {
-    if (!this.ctx) this.init();
+    if (!this.init()) return;
     if (this.playBuffer('refill', 0.7)) return;
     const now = this.ctx!.currentTime;
     const osc = this.ctx!.createOscillator();

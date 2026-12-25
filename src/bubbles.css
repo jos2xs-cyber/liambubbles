@@ -1,0 +1,38 @@
+/* Each tint has its own light, body, shadow and refracted lower edge. */
+.red    { --light:#ffabb3; --body:#ff304f; --shade:#a10039; --rim:#ff775e }
+.green  { --light:#b4ffbc; --body:#26e782; --shade:#008967; --rim:#baff50 }
+.blue   { --light:#a9faff; --body:#19baff; --shade:#0d49ca; --rim:#4cffff }
+.yellow { --light:#fffec3; --body:#ffde24; --shade:#e78700; --rim:#fffc69 }
+.purple { --light:#f2c3ff; --body:#b458ff; --shade:#6218c8; --rim:#ff86ff }
+.orange { --light:#ffdaa6; --body:#ff8522; --shade:#d73b00; --rim:#ffca3c }
+
+.orb {
+  display:block;
+  position:relative;
+  border-radius:50%;
+  aspect-ratio:1;
+  background:
+    radial-gradient(ellipse 43% 19% at 53% 90%, var(--rim), transparent 100%),
+    radial-gradient(circle at 50% 50%, transparent 60%, var(--light) 70%, var(--shade) 71%),
+    radial-gradient(ellipse 66% 70% at 47% 33%, var(--light) -12%, var(--body) 57%, var(--shade) 92%);
+  box-shadow: 0 .07em .09em #01052699, 0 0 .12em color-mix(in srgb,var(--body) 35%,transparent);
+}
+.orb::before,.orb::after {
+  position:absolute;
+  content:"";
+  border-radius:50%;
+}
+.orb::before {
+  inset:5% 12% 46% 10%;
+  transform:rotate(-17deg);
+  background:
+    radial-gradient(ellipse 15% 16% at 32% 25%, white 68%, #fff9 86%, transparent),
+    radial-gradient(circle at 55% 20%, #fffd 5%, transparent 7%),
+    linear-gradient(170deg, #fffa, #fff3 55%, transparent 80%);
+}
+.orb::after {
+  inset:11% 8% 7% 10%;
+  transform:rotate(-31deg);
+  background:radial-gradient(ellipse 16% 5% at 47% 96%,#fffd, transparent);
+  box-shadow:inset 0 -.025em .012em #fff7;
+}
