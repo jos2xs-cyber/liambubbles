@@ -15,6 +15,15 @@ View your app in AI Studio: https://ai.studio/apps/d940b9c4-c684-4d48-a9be-deff5
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Run the app on localhost:
    `npm run dev`
+
+For iPad testing on a trusted Wi-Fi network, replace WIFI_IP with the
+computer's Wi-Fi address and run `npm run dev -- --host WIFI_IP --port 3001 --strictPort`.
+Stop the test server when finished. Keep the development server off the public internet.
+
+## Cloudflare Pages
+
+Use `npm run build` and publish only `dist`. The game needs no API keys or
+environment variables. Vite copies `public/_headers` into the build. The policy
+permits the game's own assets and blocks framing and third-party scripts.
